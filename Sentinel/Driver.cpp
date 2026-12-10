@@ -6,6 +6,7 @@
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_READ_ACCESS)
 
 #define MAX_PATH_CHARS 260
+#define MAX_CMD_CHARS  512
 #define MAX_QUEUE      4096
 #define SENTINEL_TAG   'tneS'
 
@@ -14,6 +15,7 @@ typedef struct _SENTINEL_EVENT {
     ULONG Pid;
     ULONG Ppid;
     WCHAR Image[MAX_PATH_CHARS];  // pusta przy EXIT
+    WCHAR CmdLine[MAX_CMD_CHARS]; // pusta przy EXIT
 } SENTINEL_EVENT;
 
 typedef struct _EVENT_NODE {
@@ -25,9 +27,20 @@ static LIST_ENTRY g_Queue;
 static KSPIN_LOCK g_Lock;
 static volatile LONG g_Count = 0;
 
-static VOID Enqueue(ULONG type, HANDLE pid, HANDLE ppid, PCUNICODE_STRING image)
+static VOID CopyStr(WCHAR* dst, ULONG maxChars, PCUNICODE_STRING src)
 {
-    if (g_Count >= MAX_QUEUE) return;   // pelna kolejka: gubimy zdarzenie
+    dst[0] = L'\0';
+    if (!src || !src->Buffer) return;
+    ULONG chars = src->Length / sizeof(WCHAR);
+    if (chars > maxChars - 1) chars = maxChars - 1;
+    RtlCopyMemory(dst, src->Buffer, chars * sizeof(WCHAR));
+    dst[chars] = L'\0';
+}
+
+static VOID Enqueue(ULONG type, HANDLE pid, HANDLE ppid,
+    PCUNICODE_STRING image, PCUNICODE_STRING cmd)
+{
+    if (g_Count >= MAX_QUEUE) return;
 
     auto* n = (EVENT_NODE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(EVENT_NODE), SENTINEL_TAG);
     if (!n) return;
@@ -35,12 +48,8 @@ static VOID Enqueue(ULONG type, HANDLE pid, HANDLE ppid, PCUNICODE_STRING image)
     n->Ev.Type = type;
     n->Ev.Pid = (ULONG)(ULONG_PTR)pid;
     n->Ev.Ppid = (ULONG)(ULONG_PTR)ppid;
-    if (image && image->Buffer) {
-        USHORT chars = image->Length / sizeof(WCHAR);
-        if (chars > MAX_PATH_CHARS - 1) chars = MAX_PATH_CHARS - 1;
-        RtlCopyMemory(n->Ev.Image, image->Buffer, chars * sizeof(WCHAR));
-        n->Ev.Image[chars] = L'\0';
-    }
+    CopyStr(n->Ev.Image, MAX_PATH_CHARS, image);
+    CopyStr(n->Ev.CmdLine, MAX_CMD_CHARS, cmd);
 
     KIRQL irql;
     KeAcquireSpinLock(&g_Lock, &irql);
@@ -51,8 +60,8 @@ static VOID Enqueue(ULONG type, HANDLE pid, HANDLE ppid, PCUNICODE_STRING image)
 
 VOID ProcessNotify(PEPROCESS, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
 {
-    if (info) Enqueue(1, pid, info->ParentProcessId, info->ImageFileName);
-    else      Enqueue(2, pid, nullptr, nullptr);
+    if (info) Enqueue(1, pid, info->ParentProcessId, info->ImageFileName, info->CommandLine);
+    else      Enqueue(2, pid, nullptr, nullptr, nullptr);
 }
 
 NTSTATUS DispatchCreateClose(PDEVICE_OBJECT, PIRP Irp)
@@ -105,7 +114,6 @@ VOID SentinelUnload(PDRIVER_OBJECT DriverObject)
 {
     PsSetCreateProcessNotifyRoutineEx(ProcessNotify, TRUE);
 
-    // opró¿nij kolejkê (callback jest ju¿ wyrejestrowany)
     while (!IsListEmpty(&g_Queue)) {
         auto* n = CONTAINING_RECORD(RemoveHeadList(&g_Queue), EVENT_NODE, Link);
         ExFreePoolWithTag(n, SENTINEL_TAG);
@@ -145,6 +153,6 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING)
         return st;
     }
 
-    DbgPrint("Sentinel: loaded, queue ready\n");
+    DbgPrint("Sentinel: loaded, queue ready (cmdline)\n");
     return STATUS_SUCCESS;
 }
