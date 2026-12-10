@@ -7,6 +7,5 @@ x64/
 *.pfx
 *.cat
 *.log
-*.tlogtarget/
-target/
+*.tlog
 target/
