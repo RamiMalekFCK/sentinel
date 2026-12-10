@@ -58,7 +58,7 @@ Registry alerts also have a `detail` field with `key\value = data`.
 - [x] command line in events + rules on it
 - [x] registry monitoring (autostart keys)
 - [x] run the client as a Windows service
-- [ ] file minifilter (ransomware-like behaviour)
+- [x] file minifilter (ransomware-like behaviour)
 
 ## Build and run
 
