@@ -1,0 +1,10 @@
+x64/
+.vs/
+*.sys
+*.obj
+*.pdb
+*.cer
+*.pfx
+*.cat
+*.log
+*.tlog
