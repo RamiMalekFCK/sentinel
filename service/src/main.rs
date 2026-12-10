@@ -1,8 +1,8 @@
 mod rules;
 mod tree;
 
-use rules::Engine;
-use std::fs::OpenOptions;
+use rules::{Alert, Engine};
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,9 +19,9 @@ struct SentinelEvent {
     ppid: u32,
     image: [u16; 260],
     cmdline: [u16; 512],
+    data: [u16; 260],
 }
 
-// CTL_CODE(FILE_DEVICE_UNKNOWN=0x22, 0x800, METHOD_BUFFERED=0, FILE_READ_ACCESS=1)
 const IOCTL_SENTINEL_GET_EVENT: u32 = (0x22 << 16) | (1 << 14) | (0x800 << 2);
 const DEFAULT_RULES: &str = include_str!("../rules.toml");
 
@@ -41,8 +41,23 @@ fn clean(path: &str) -> String {
     path.strip_prefix(r"\??\").unwrap_or(path).to_string()
 }
 
+fn emit(alert: &Alert, log: &mut File) {
+    println!(
+        "!! ALERT [{}] {} chain={}",
+        alert.severity,
+        alert.rule,
+        alert.chain.join(" <- ")
+    );
+    if !alert.detail.is_empty() {
+        println!("      {}", alert.detail);
+    }
+    if let Ok(line) = serde_json::to_string(alert) {
+        let _ = writeln!(log, "{line}");
+    }
+}
+
 fn main() -> windows::core::Result<()> {
-    // reguly: rules.toml w biezacym folderze ma pierwszenstwo, inaczej wbudowane
+    
     let text = std::fs::read_to_string("rules.toml").unwrap_or_else(|_| DEFAULT_RULES.to_string());
     let engine = match Engine::from_toml(&text) {
         Ok(e) => e,
@@ -91,33 +106,42 @@ fn main() -> windows::core::Result<()> {
             )
         };
         if r.is_err() {
-            thread::sleep(Duration::from_millis(50)); // pusta kolejka
+            thread::sleep(Duration::from_millis(50)); 
             continue;
         }
 
-        if ev.kind == 1 {
-            let image = clean(&wstr(&ev.image));
-            let cmd = wstr(&ev.cmdline);
-            println!("START pid={} ppid={} {}", ev.pid, ev.ppid, basename(&image));
-            println!("      cmd: {}", cmd);
-            tree.start(ev.pid, ev.ppid, image, cmd);
-
-            for alert in engine.evaluate(&tree, ev.pid, now()) {
-                let line = serde_json::to_string(&alert).unwrap();
-                println!(
-                    "!! ALERT [{}] {} chain={}",
-                    alert.severity,
-                    alert.rule,
-                    alert.chain.join(" <- ")
-                );
-                let _ = writeln!(log, "{line}");
+        match ev.kind {
+            1 => {
+                let image = clean(&wstr(&ev.image));
+                let cmd = wstr(&ev.cmdline);
+                println!("START pid={} ppid={} {}", ev.pid, ev.ppid, basename(&image));
+                println!("      cmd: {}", cmd);
+                tree.start(ev.pid, ev.ppid, image, cmd);
+                for alert in engine.evaluate(&tree, ev.pid, now()) {
+                    emit(&alert, &mut log);
+                }
             }
-        } else {
-            let name = tree
-                .exit(ev.pid)
-                .map(|p| basename(&p.image))
-                .unwrap_or_else(|| "?".into());
-            println!("EXIT  pid={} {}", ev.pid, name);
+            2 => {
+                let name = tree
+                    .exit(ev.pid)
+                    .map(|p| basename(&p.image))
+                    .unwrap_or_else(|| "?".into());
+                println!("EXIT  pid={} {}", ev.pid, name);
+            }
+            3 => {
+                let key = wstr(&ev.cmdline);
+                let value = wstr(&ev.image);
+                let data = wstr(&ev.data);
+                let who = tree
+                    .get(ev.pid)
+                    .map(|p| basename(&p.image))
+                    .unwrap_or_else(|| format!("pid {}", ev.pid));
+                println!("REG   {who} set {key}\\{value} = {data}");
+                for alert in engine.evaluate_registry(&tree, ev.pid, &key, &value, &data, now()) {
+                    emit(&alert, &mut log);
+                }
+            }
+            _ => {}
         }
     }
 }

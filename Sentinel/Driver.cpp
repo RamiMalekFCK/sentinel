@@ -7,15 +7,17 @@
 
 #define MAX_PATH_CHARS 260
 #define MAX_CMD_CHARS  512
+#define MAX_DATA_CHARS 260
 #define MAX_QUEUE      4096
 #define SENTINEL_TAG   'tneS'
 
 typedef struct _SENTINEL_EVENT {
-    ULONG Type;                   // 1 = start, 2 = exit
-    ULONG Pid;
-    ULONG Ppid;
-    WCHAR Image[MAX_PATH_CHARS];  // pusta przy EXIT
-    WCHAR CmdLine[MAX_CMD_CHARS]; // pusta przy EXIT
+    ULONG Type;                    // 1 = start, 2 = exit, 3 = registry set value
+    ULONG Pid;                     // typ 3: proces, ktory pisze do rejestru
+    ULONG Ppid;                    // typ 3: typ wartosci (REG_SZ = 1)
+    WCHAR Image[MAX_PATH_CHARS];   // typ 3: nazwa wartosci
+    WCHAR CmdLine[MAX_CMD_CHARS];  // typ 3: sciezka klucza
+    WCHAR Data[MAX_DATA_CHARS];    // typ 3: dane (REG_SZ / REG_EXPAND_SZ)
 } SENTINEL_EVENT;
 
 typedef struct _EVENT_NODE {
@@ -26,6 +28,30 @@ typedef struct _EVENT_NODE {
 static LIST_ENTRY g_Queue;
 static KSPIN_LOCK g_Lock;
 static volatile LONG g_Count = 0;
+static LARGE_INTEGER g_RegCookie;
+
+// ---------- kolejka ----------
+
+static EVENT_NODE* NewNode(ULONG type, ULONG pid, ULONG ppid)
+{
+    if (g_Count >= MAX_QUEUE) return nullptr;   // pelna kolejka: gubimy zdarzenie
+    // ExAllocatePool2 zeruje pamiec
+    auto* n = (EVENT_NODE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(EVENT_NODE), SENTINEL_TAG);
+    if (!n) return nullptr;
+    n->Ev.Type = type;
+    n->Ev.Pid = pid;
+    n->Ev.Ppid = ppid;
+    return n;
+}
+
+static VOID Push(EVENT_NODE* n)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&g_Lock, &irql);
+    InsertTailList(&g_Queue, &n->Link);
+    InterlockedIncrement(&g_Count);
+    KeReleaseSpinLock(&g_Lock, irql);
+}
 
 static VOID CopyStr(WCHAR* dst, ULONG maxChars, PCUNICODE_STRING src)
 {
@@ -37,32 +63,91 @@ static VOID CopyStr(WCHAR* dst, ULONG maxChars, PCUNICODE_STRING src)
     dst[chars] = L'\0';
 }
 
-static VOID Enqueue(ULONG type, HANDLE pid, HANDLE ppid,
+// ---------- procesy ----------
+
+static VOID EnqueueProcess(ULONG type, HANDLE pid, HANDLE ppid,
     PCUNICODE_STRING image, PCUNICODE_STRING cmd)
 {
-    if (g_Count >= MAX_QUEUE) return;
-
-    auto* n = (EVENT_NODE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(EVENT_NODE), SENTINEL_TAG);
+    auto* n = NewNode(type, (ULONG)(ULONG_PTR)pid, (ULONG)(ULONG_PTR)ppid);
     if (!n) return;
-
-    n->Ev.Type = type;
-    n->Ev.Pid = (ULONG)(ULONG_PTR)pid;
-    n->Ev.Ppid = (ULONG)(ULONG_PTR)ppid;
     CopyStr(n->Ev.Image, MAX_PATH_CHARS, image);
     CopyStr(n->Ev.CmdLine, MAX_CMD_CHARS, cmd);
-
-    KIRQL irql;
-    KeAcquireSpinLock(&g_Lock, &irql);
-    InsertTailList(&g_Queue, &n->Link);
-    InterlockedIncrement(&g_Count);
-    KeReleaseSpinLock(&g_Lock, irql);
+    Push(n);
 }
 
 VOID ProcessNotify(PEPROCESS, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
 {
-    if (info) Enqueue(1, pid, info->ParentProcessId, info->ImageFileName, info->CommandLine);
-    else      Enqueue(2, pid, nullptr, nullptr, nullptr);
+    if (info) EnqueueProcess(1, pid, info->ParentProcessId, info->ImageFileName, info->CommandLine);
+    else      EnqueueProcess(2, pid, nullptr, nullptr, nullptr);
 }
+
+// ---------- rejestr ----------
+
+// wzorce podajemy WIELKIMI literami
+static BOOLEAN ContainsI(PCUNICODE_STRING s, PCWSTR pat)
+{
+    ULONG plen = 0;
+    while (pat[plen]) plen++;
+    ULONG n = s->Length / sizeof(WCHAR);
+    if (plen == 0 || n < plen) return FALSE;
+    for (ULONG i = 0; i + plen <= n; i++) {
+        ULONG j = 0;
+        while (j < plen && RtlUpcaseUnicodeChar(s->Buffer[i + j]) == pat[j]) j++;
+        if (j == plen) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN IsInterestingKey(PCUNICODE_STRING key)
+{
+    return ContainsI(key, L"\\CURRENTVERSION\\RUN") ||
+        ContainsI(key, L"\\CURRENTVERSION\\WINLOGON") ||
+        ContainsI(key, L"\\IMAGE FILE EXECUTION OPTIONS\\");
+}
+
+static VOID CopyRegData(WCHAR* dst, ULONG maxChars, ULONG type, PVOID data, ULONG size)
+{
+    dst[0] = L'\0';
+    if (!data || size < sizeof(WCHAR)) return;
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return;
+    ULONG chars = size / sizeof(WCHAR);
+    if (chars > maxChars - 1) chars = maxChars - 1;
+    __try {
+        // wskaznik moze pochodzic z trybu uzytkownika, wiec kopiujemy w __try
+        RtlCopyMemory(dst, data, chars * sizeof(WCHAR));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        dst[0] = L'\0';
+        return;
+    }
+    dst[chars] = L'\0';
+}
+
+NTSTATUS RegCallback(PVOID, PVOID arg1, PVOID arg2)
+{
+    if ((REG_NOTIFY_CLASS)(ULONG_PTR)arg1 != RegNtPreSetValueKey)
+        return STATUS_SUCCESS;
+
+    auto* info = (PREG_SET_VALUE_KEY_INFORMATION)arg2;
+    PCUNICODE_STRING keyName = nullptr;
+    if (!NT_SUCCESS(CmCallbackGetKeyObjectIDEx(&g_RegCookie, info->Object, nullptr, &keyName, 0)))
+        return STATUS_SUCCESS;
+
+    if (IsInterestingKey(keyName)) {
+        auto* n = NewNode(3, (ULONG)(ULONG_PTR)PsGetCurrentProcessId(), info->Type);
+        if (n) {
+            CopyStr(n->Ev.CmdLine, MAX_CMD_CHARS, keyName);
+            CopyStr(n->Ev.Image, MAX_PATH_CHARS, info->ValueName);
+            CopyRegData(n->Ev.Data, MAX_DATA_CHARS, info->Type, info->Data, info->DataSize);
+            Push(n);
+        }
+    }
+
+    CmCallbackReleaseKeyObjectIDEx(keyName);
+    return STATUS_SUCCESS;   // tylko obserwujemy, niczego nie blokujemy
+}
+
+// ---------- urzadzenie ----------
 
 NTSTATUS DispatchCreateClose(PDEVICE_OBJECT, PIRP Irp)
 {
@@ -112,6 +197,7 @@ NTSTATUS DispatchControl(PDEVICE_OBJECT, PIRP Irp)
 
 VOID SentinelUnload(PDRIVER_OBJECT DriverObject)
 {
+    CmUnRegisterCallback(g_RegCookie);
     PsSetCreateProcessNotifyRoutineEx(ProcessNotify, TRUE);
 
     while (!IsListEmpty(&g_Queue)) {
@@ -129,6 +215,7 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING)
 {
     UNICODE_STRING dev = RTL_CONSTANT_STRING(SENTINEL_DEVICE);
     UNICODE_STRING link = RTL_CONSTANT_STRING(SENTINEL_SYMLINK);
+    UNICODE_STRING altitude = RTL_CONSTANT_STRING(L"385201"); // testowa wysokosc
     PDEVICE_OBJECT device = nullptr;
 
     InitializeListHead(&g_Queue);
@@ -153,6 +240,14 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING)
         return st;
     }
 
-    DbgPrint("Sentinel: loaded, queue ready (cmdline)\n");
+    st = CmRegisterCallbackEx(RegCallback, &altitude, DriverObject, nullptr, &g_RegCookie, nullptr);
+    if (!NT_SUCCESS(st)) {
+        PsSetCreateProcessNotifyRoutineEx(ProcessNotify, TRUE);
+        IoDeleteSymbolicLink(&link);
+        IoDeleteDevice(device);
+        return st;
+    }
+
+    DbgPrint("Sentinel: loaded, process + registry monitoring\n");
     return STATUS_SUCCESS;
 }

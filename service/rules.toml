@@ -9,7 +9,6 @@ parent = ["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe"]
 name = "exec-from-temp"
 severity = "MEDIUM"
 description = "Executable launched from a user temp directory"
-image = []
 path_contains = ["\\appdata\\local\\temp\\"]
 
 [[rule]]
@@ -18,6 +17,7 @@ severity = "LOW"
 description = "Shell with a browser somewhere in its ancestry"
 image = ["cmd.exe", "powershell.exe"]
 ancestor = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"]
+
 [[rule]]
 name = "powershell-encoded"
 severity = "HIGH"
@@ -38,3 +38,34 @@ severity = "MEDIUM"
 description = "certutil used to download a file (living-off-the-land, MITRE T1105)"
 image = ["certutil.exe"]
 cmdline_contains = ["-urlcache", "-split"]
+
+# ---------- rejestr (event = "registry") ----------
+
+[[rule]]
+name = "registry-run-key"
+event = "registry"
+severity = "MEDIUM"
+description = "Value written to a Run/RunOnce autostart key (persistence, MITRE T1547.001)"
+key_contains = ["\\currentversion\\run"]
+
+[[rule]]
+name = "registry-run-suspicious-target"
+event = "registry"
+severity = "HIGH"
+description = "Autostart entry pointing at a temp/appdata location or a script host (MITRE T1547.001)"
+key_contains = ["\\currentversion\\run"]
+data_contains = ["\\appdata\\", "\\temp\\", "powershell", "cmd.exe /c", "mshta", "wscript", "cscript"]
+
+[[rule]]
+name = "ifeo-debugger"
+event = "registry"
+severity = "HIGH"
+description = "Image File Execution Options modified (debugger hijack, MITRE T1546.012)"
+key_contains = ["\\image file execution options\\"]
+
+[[rule]]
+name = "winlogon-modified"
+event = "registry"
+severity = "MEDIUM"
+description = "Winlogon value written (Shell/Userinit persistence, MITRE T1547.004)"
+key_contains = ["\\currentversion\\winlogon"]

@@ -1,6 +1,6 @@
 ﻿  Building 'Sentinel' with toolset 'WindowsKernelModeDriver10.0' and the 'Desktop' target platform.
   Stamping x64\Debug\Sentinel.inf
-  Stamping [Version] section with DriverVer=12/10/2026,18.27.4.719
+  Stamping [Version] section with DriverVer=12/10/2026,19.1.14.654
   Driver.cpp
   Sentinel.vcxproj -> C:\Users\julia\source\repos\Sentinel\x64\Debug\Sentinel.sys
   .........................
