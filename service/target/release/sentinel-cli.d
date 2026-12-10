@@ -1,0 +1,1 @@
+C:\Users\julia\source\repos\Sentinel\service\target\release\sentinel-cli.exe: C:\Users\julia\source\repos\Sentinel\service\rules.toml C:\Users\julia\source\repos\Sentinel\service\src\main.rs C:\Users\julia\source\repos\Sentinel\service\src\rules.rs C:\Users\julia\source\repos\Sentinel\service\src\tree.rs

@@ -1,0 +1,20 @@
+[[rule]]
+name = "office-spawns-shell"
+severity = "HIGH"
+description = "Office application started a command interpreter (typical macro/phishing behaviour)"
+image = ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe"]
+parent = ["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe"]
+
+[[rule]]
+name = "exec-from-temp"
+severity = "MEDIUM"
+description = "Executable launched from a user temp directory"
+image = []
+path_contains = ["\\appdata\\local\\temp\\"]
+
+[[rule]]
+name = "shell-under-browser"
+severity = "LOW"
+description = "Shell with a browser somewhere in its ancestry"
+image = ["cmd.exe", "powershell.exe"]
+ancestor = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"]

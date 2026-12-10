@@ -8,4 +8,4 @@ x64/
 *.cat
 *.log
 *.tlog
-target/
+target/alerts.jsonl
