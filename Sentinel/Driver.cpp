@@ -5,21 +5,54 @@
 #define IOCTL_SENTINEL_GET_EVENT \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_READ_ACCESS)
 
+#define MAX_PATH_CHARS 260
+#define MAX_QUEUE      4096
+#define SENTINEL_TAG   'tneS'
+
 typedef struct _SENTINEL_EVENT {
-    ULONG Type;   
+    ULONG Type;                   // 1 = start, 2 = exit
     ULONG Pid;
     ULONG Ppid;
+    WCHAR Image[MAX_PATH_CHARS];  // pusta przy EXIT
 } SENTINEL_EVENT;
+
+typedef struct _EVENT_NODE {
+    LIST_ENTRY Link;
+    SENTINEL_EVENT Ev;
+} EVENT_NODE;
+
+static LIST_ENTRY g_Queue;
+static KSPIN_LOCK g_Lock;
+static volatile LONG g_Count = 0;
+
+static VOID Enqueue(ULONG type, HANDLE pid, HANDLE ppid, PCUNICODE_STRING image)
+{
+    if (g_Count >= MAX_QUEUE) return;   // pelna kolejka: gubimy zdarzenie
+
+    auto* n = (EVENT_NODE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(EVENT_NODE), SENTINEL_TAG);
+    if (!n) return;
+
+    n->Ev.Type = type;
+    n->Ev.Pid = (ULONG)(ULONG_PTR)pid;
+    n->Ev.Ppid = (ULONG)(ULONG_PTR)ppid;
+    if (image && image->Buffer) {
+        USHORT chars = image->Length / sizeof(WCHAR);
+        if (chars > MAX_PATH_CHARS - 1) chars = MAX_PATH_CHARS - 1;
+        RtlCopyMemory(n->Ev.Image, image->Buffer, chars * sizeof(WCHAR));
+        n->Ev.Image[chars] = L'\0';
+    }
+
+    KIRQL irql;
+    KeAcquireSpinLock(&g_Lock, &irql);
+    InsertTailList(&g_Queue, &n->Link);
+    InterlockedIncrement(&g_Count);
+    KeReleaseSpinLock(&g_Lock, irql);
+}
 
 VOID ProcessNotify(PEPROCESS, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
 {
-    if (info) {
-        DbgPrint("Sentinel: START pid=%p ppid=%p image=%wZ\n",
-            pid, info->ParentProcessId, info->ImageFileName);
-    }
-    else {
-        DbgPrint("Sentinel: EXIT  pid=%p\n", pid);
-    }
+    if (info) Enqueue(1, pid, info->ParentProcessId, info->ImageFileName);
+    else      Enqueue(2, pid, nullptr, nullptr);
 }
 
 NTSTATUS DispatchCreateClose(PDEVICE_OBJECT, PIRP Irp)
@@ -37,16 +70,28 @@ NTSTATUS DispatchControl(PDEVICE_OBJECT, PIRP Irp)
     ULONG_PTR info = 0;
 
     if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_SENTINEL_GET_EVENT) {
-        if (sp->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(SENTINEL_EVENT)) {
-            auto* ev = (SENTINEL_EVENT*)Irp->AssociatedIrp.SystemBuffer;
-            ev->Type = 99;      
-            ev->Pid = 1234;
-            ev->Ppid = 4;
-            info = sizeof(SENTINEL_EVENT);
-            st = STATUS_SUCCESS;
+        if (sp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(SENTINEL_EVENT)) {
+            st = STATUS_BUFFER_TOO_SMALL;
         }
         else {
-            st = STATUS_BUFFER_TOO_SMALL;
+            EVENT_NODE* n = nullptr;
+            KIRQL irql;
+            KeAcquireSpinLock(&g_Lock, &irql);
+            if (!IsListEmpty(&g_Queue)) {
+                n = CONTAINING_RECORD(RemoveHeadList(&g_Queue), EVENT_NODE, Link);
+                InterlockedDecrement(&g_Count);
+            }
+            KeReleaseSpinLock(&g_Lock, irql);
+
+            if (n) {
+                RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &n->Ev, sizeof(SENTINEL_EVENT));
+                ExFreePoolWithTag(n, SENTINEL_TAG);
+                info = sizeof(SENTINEL_EVENT);
+                st = STATUS_SUCCESS;
+            }
+            else {
+                st = STATUS_NO_MORE_ENTRIES;
+            }
         }
     }
 
@@ -59,6 +104,13 @@ NTSTATUS DispatchControl(PDEVICE_OBJECT, PIRP Irp)
 VOID SentinelUnload(PDRIVER_OBJECT DriverObject)
 {
     PsSetCreateProcessNotifyRoutineEx(ProcessNotify, TRUE);
+
+    // opró¿nij kolejkê (callback jest ju¿ wyrejestrowany)
+    while (!IsListEmpty(&g_Queue)) {
+        auto* n = CONTAINING_RECORD(RemoveHeadList(&g_Queue), EVENT_NODE, Link);
+        ExFreePoolWithTag(n, SENTINEL_TAG);
+    }
+
     UNICODE_STRING link = RTL_CONSTANT_STRING(SENTINEL_SYMLINK);
     IoDeleteSymbolicLink(&link);
     IoDeleteDevice(DriverObject->DeviceObject);
@@ -70,6 +122,9 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING)
     UNICODE_STRING dev = RTL_CONSTANT_STRING(SENTINEL_DEVICE);
     UNICODE_STRING link = RTL_CONSTANT_STRING(SENTINEL_SYMLINK);
     PDEVICE_OBJECT device = nullptr;
+
+    InitializeListHead(&g_Queue);
+    KeInitializeSpinLock(&g_Lock);
 
     NTSTATUS st = IoCreateDevice(DriverObject, 0, &dev, FILE_DEVICE_UNKNOWN,
         FILE_DEVICE_SECURE_OPEN, FALSE, &device);
@@ -90,6 +145,6 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING)
         return st;
     }
 
-    DbgPrint("Sentinel: loaded, device ready\n");
+    DbgPrint("Sentinel: loaded, queue ready\n");
     return STATUS_SUCCESS;
 }
