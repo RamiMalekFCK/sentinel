@@ -17,7 +17,7 @@ A mini-EDR (Endpoint Detection & Response) for Windows: a kernel-mode driver
 ## Status
 
 - [x] Stage 0: environment set up, driver loads and unloads cleanly in a VM
-- [ ] Stage 1: process monitor (`PsSetCreateProcessNotifyRoutineEx`)
+- [x] Stage 1: process monitor (`PsSetCreateProcessNotifyRoutineEx`)
 - [ ] Stage 2: kernel-to-user communication, Rust service
 - [ ] Stage 3: rule engine and alerting
 - [ ] Stage 4: file and registry monitoring
