@@ -64,8 +64,9 @@ description = "Image File Execution Options modified (debugger hijack, MITRE T15
 key_contains = ["\\image file execution options\\"]
 
 [[rule]]
-name = "winlogon-modified"
+name = "winlogon-shell-or-userinit"
 event = "registry"
 severity = "MEDIUM"
-description = "Winlogon value written (Shell/Userinit persistence, MITRE T1547.004)"
+description = "Winlogon Shell/Userinit/Taskman written (persistence, MITRE T1547.004)"
 key_contains = ["\\currentversion\\winlogon"]
+data_contains = [".exe", ".dll", ".bat", ".cmd", ".ps1"]
