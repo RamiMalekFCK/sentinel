@@ -35,7 +35,7 @@ Rules are in `service/rules.toml`. Every field in a rule has to match (AND). Pro
 | registry-run-key | MEDIUM | value written to a Run/RunOnce key | T1547.001 |
 | registry-run-suspicious-target | HIGH | autostart pointing at Temp/AppData or a script host | T1547.001 |
 | ifeo-debugger | HIGH | Image File Execution Options modified | T1546.012 |
-| winlogon-modified | MEDIUM | Winlogon value written | T1547.004 |
+| winlogon-shell-or-userinit | MEDIUM | Winlogon value written with an executable/script as data | T1547.004 |
 
 Example alert:
 
@@ -114,7 +114,7 @@ reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v SentinelTest /f
 ## Known limitations
 
 - Processes that were already running before the service started are not in the process tree, so their parent shows up empty.
-- Registry rules don't look at the value name yet, so `winlogon-modified` gives false alarms on normal Windows writes (for example during boot). There is no allowlist.
+- Registry rules don't look at the value name yet, so `winlogon-shell-or-userinit` can still fire on normal Windows writes that contain a file path (for example during boot). There is no allowlist.
 - Registry data is only captured for REG_SZ and REG_EXPAND_SZ.
 - No log rotation.
 - The driver only observes, it never blocks anything.
