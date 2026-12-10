@@ -100,7 +100,7 @@ fn main() -> windows::core::Result<()> {
             let cmd = wstr(&ev.cmdline);
             println!("START pid={} ppid={} {}", ev.pid, ev.ppid, basename(&image));
             println!("      cmd: {}", cmd);
-            tree.start(ev.pid, ev.ppid, image);
+            tree.start(ev.pid, ev.ppid, image, cmd);
 
             for alert in engine.evaluate(&tree, ev.pid, now()) {
                 let line = serde_json::to_string(&alert).unwrap();

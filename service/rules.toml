@@ -18,3 +18,23 @@ severity = "LOW"
 description = "Shell with a browser somewhere in its ancestry"
 image = ["cmd.exe", "powershell.exe"]
 ancestor = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"]
+[[rule]]
+name = "powershell-encoded"
+severity = "HIGH"
+description = "PowerShell launched with an encoded command (common obfuscation, MITRE T1059.001)"
+image = ["powershell.exe", "pwsh.exe"]
+cmdline_contains = [" -enc ", " -e ", "-encodedcommand", " -ec "]
+
+[[rule]]
+name = "powershell-download-cradle"
+severity = "HIGH"
+description = "PowerShell downloading content from the network (MITRE T1105)"
+image = ["powershell.exe", "pwsh.exe"]
+cmdline_contains = ["downloadstring", "downloadfile", "invoke-webrequest", "iwr ", "net.webclient"]
+
+[[rule]]
+name = "certutil-download"
+severity = "MEDIUM"
+description = "certutil used to download a file (living-off-the-land, MITRE T1105)"
+image = ["certutil.exe"]
+cmdline_contains = ["-urlcache", "-split"]
